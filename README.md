@@ -2,6 +2,10 @@
 
 # Laravel Go Scanner Guard
 
+[![Release](https://img.shields.io/github/v/release/jeffersongoncalves/laravel-go-scanner-guard?style=flat-square)](https://github.com/jeffersongoncalves/laravel-go-scanner-guard/releases)
+[![Tests](https://img.shields.io/github/actions/workflow/status/jeffersongoncalves/laravel-go-scanner-guard/tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/jeffersongoncalves/laravel-go-scanner-guard/actions/workflows/tests.yml)
+[![License](https://img.shields.io/github/license/jeffersongoncalves/laravel-go-scanner-guard?style=flat-square)](LICENSE.md)
+
 Scanner and bot protection for [Laravel for Go](https://go.laravel.com). A global middleware that:
 
 - rejects IPs and CIDR ranges on a blocklist (IPv4 and IPv6), and lets an ignore list through untouched;
