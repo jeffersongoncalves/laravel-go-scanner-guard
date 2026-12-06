@@ -1,0 +1,163 @@
+![Laravel Go Scanner Guard](banners/laravel-go-scanner-guard.png)
+
+# Laravel Go Scanner Guard
+
+Scanner and bot protection for [Laravel for Go](https://go.laravel.com). A global middleware that:
+
+- rejects IPs and CIDR ranges on a blocklist (IPv4 and IPv6), and lets an ignore list through untouched;
+- bans an IP that probes scanner paths (`wp-login*`, `.env*`, `*.git/config`, ...), sends a blocked user agent, comes from a blocked ASN or floods the app with 404s;
+- answers banned IPs with a plain 404, so a scanner can't tell "banned" from "not here";
+- escalates repeat offenders (1 day → 7 days → 30 days ...), opt-in.
+
+Bans are rows in `scanner_guard_bans` (the IP only as a salted hash, unless you turn on `StoreDetails`), cached for the fast path. Around them:
+
+- denylist sinks: push the blocked IPs to the web server, CDN or WAF so they stop before the app (sink modules below);
+- daily stats that outlive the ban rows, and pruning;
+- optional IP reputation of each new ban and AbuseIPDB reports, via [laravel-go-ip-reputation](https://github.com/jeffersongoncalves/laravel-go-ip-reputation);
+- runtime block/ignore entries in the database, next to the config lists.
+
+Go port of [jeffersongoncalves/laravel-scanner-guard](https://github.com/jeffersongoncalves/laravel-scanner-guard), core only. Not ported yet (planned for 0.2+):
+
+- the `http` and `cache` drivers: satellites forwarding bans to a central app, and pulling its denylist;
+- the central-app endpoints for scanner-guard-agent: forwarded bans, denylist, heartbeat, events, agent rules, nginx rules, metrics;
+- fleet-wide thresholds and the reputation early ban;
+- inventory, snapshots, topology and findings;
+- the import, ban-report, whois and backfill-hosts commands.
+
+> Laravel for Go is in beta (0.x). This module follows it and may break with it until 1.0.
+
+## Installation
+
+```bash
+go get github.com/jeffersongoncalves/laravel-go-scanner-guard
+```
+
+```go
+import (
+	sg "github.com/jeffersongoncalves/laravel-go-scanner-guard"
+	vf "github.com/jeffersongoncalves/laravel-go-visitor-fingerprint"
+)
+
+laravel.Options{
+	Packages: []laravel.Package{
+		vf.New(), // IP hashing (and the ASN, for ASNBlocklist)
+		sg.New(),
+	},
+}
+```
+
+The package registers the migration (`scanner_guard_bans`, `scanner_guard_ban_daily_stats`, `scanner_guard_blocklist`), the middleware (global, so it also sees requests that match no route), the commands and their schedule. Run `laravel migrate`.
+
+Behind a proxy or a CDN, set the app's trusted proxies, or every visitor has the proxy's IP and one ban blocks everyone.
+
+## Configuration
+
+| Env | Default | Meaning |
+|---|---|---|
+| `SCANNER_GUARD_ENABLED` | `true` | Master switch of the middleware |
+| `SCANNER_GUARD_BAN_THRESHOLD` | `3` | Scanner-path hits that ban |
+| `SCANNER_GUARD_BAN_WINDOW` | `300` | Seconds the hits are counted in |
+| `SCANNER_GUARD_BAN_DURATION` | `86400` | Seconds a ban lasts (without escalation) |
+| `SCANNER_GUARD_ESCALATION_LOOKBACK_DAYS` | `365` | How far back an earlier ban counts as an offense |
+| `SCANNER_GUARD_NOT_FOUND_THRESHOLD` | — | 404s that ban (off when unset). Keep it high, e.g. 20 |
+| `SCANNER_GUARD_NOT_FOUND_WINDOW` | `60` | Seconds the 404s are counted in |
+| `SCANNER_GUARD_BLOCK_EMPTY_USER_AGENT` | `false` | Reject a missing or blank user agent |
+| `SCANNER_GUARD_USER_AGENT_ACTION` | `ban` | `ban` or `reject` |
+| `SCANNER_GUARD_STORE_DETAILS` | `false` | Keep the IP and the path on each ban, encrypted with `APP_KEY` |
+| `SCANNER_GUARD_STORE` | default store | Cache store for counters and the fast path. Several servers: use a shared one (redis) |
+| `SCANNER_GUARD_NEGATIVE_CACHE_TTL` | `60` | Seconds a "not banned" answer is cached (0 = off) |
+| `SCANNER_GUARD_RESPONSE_STATUS` | `404` | Status of a rejected request |
+| `SCANNER_GUARD_SYNC_ON_BAN` | `true` | Sync the sinks after each new ban |
+| `SCANNER_GUARD_RETENTION_DAYS` | `90` | Days expired ban rows are kept at most |
+| `SCANNER_GUARD_PURGE_EXPIRED_AFTER_DAYS` | `0` (`-1` = none, the default with `STORE_DETAILS`) | Days after expiring that a ban row is deleted |
+| `SCANNER_GUARD_AUTO_PRUNE` | `true` | Schedule aggregate-and-prune daily |
+| `SCANNER_GUARD_REPUTATION_CHECK` | `false` | Keep each new ban's reputation verdict |
+| `SCANNER_GUARD_REPUTATION_REPORT` | `false` | Report bans to AbuseIPDB |
+| `SCANNER_GUARD_REPUTATION_DRIVER` | ip-reputation's | Provider for the check |
+
+Lists live in `Config`; set them in code, after the env is read:
+
+```go
+sg.New(func(cfg *sg.Config) {
+	cfg.ScannerPaths = append(cfg.ScannerPaths, "my-old-admin/*")
+	cfg.IPBlocklist = []string{"185.177.72.0/24"}
+	cfg.IPIgnore = []string{"203.0.113.10"}                   // your own (ranges wider than /8 or /16 are ignored)
+	cfg.UserAgentBlocklist.Patterns = []string{"zgrab*", "*masscan*"}
+	cfg.ASNBlocklist = []string{"AS16276"}                    // needs a geo driver with ASNs (ip_api)
+	cfg.Escalation = []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour} // last repeats
+})
+```
+
+Patterns are fnmatch-style (`*`, `?`), case-insensitive; a path is matched without its leading slash. `[classes]` aren't supported.
+
+## Usage
+
+The middleware does the work. In order: ignored IP → pass; blocked IP → reject; banned → reject; blocked user agent → (ban and) reject; blocked ASN → ban and reject; scanner path → count, ban at the threshold; otherwise the app answers, and its 404s count toward the flood rule.
+
+```go
+g := sg.From(r)
+ban, err := g.Ban(r, sg.BanRequest{IP: "203.0.113.9", Reason: "manual", MatchedValue: "abuse report", Duration: time.Hour})
+// ban is nil when the IP is ignored or already being banned
+g.Unban(r, "203.0.113.9")
+g.Block(r, sg.KindIP, "198.51.100.0/24", "botnet") // runtime blocklist (also: KindUserAgent, KindIgnore)
+bans, err := g.ActiveBans(r)
+```
+
+```bash
+laravel scanner-guard:ban --duration=3600 203.0.113.9
+laravel scanner-guard:unban 203.0.113.9
+laravel scanner-guard:sync-denylist          # also every minute, when there are sinks
+laravel scanner-guard:aggregate-and-prune    # also daily; --rebuild recounts the days
+```
+
+### Denylist sinks
+
+A sink blocks before the app. It gets the full list every time: valid static `IPBlocklist` entries first (reason `static`, no expiry), then one entry per banned IP with its latest expiry. Bans whose raw IP is gone (evicted from the cache, no `StoreDetails`) or that are now ignored are left out.
+
+Sink modules are packages of their own (they read their env vars) that you also hand to `Config.Sinks`:
+
+```go
+nginx := sgnginx.New()
+laravel.Options{
+	Packages: []laravel.Package{
+		vf.New(),
+		sg.New(func(cfg *sg.Config) { cfg.Sinks = append(cfg.Sinks, nginx) }),
+		nginx,
+	},
+}
+```
+
+To write your own, implement `DenylistSink`:
+
+```go
+type MySink struct{}
+
+func (MySink) Name() string { return "my-sink" }
+
+func (MySink) Sync(ctx context.Context, entries []sg.DenylistEntry) error {
+	// replace the whole blocked set with entries
+	return nil
+}
+```
+
+Syncs share a cache lock, so they never overlap; a failing sink is logged and the command exits with an error, the other sinks still run.
+
+A sink that writes a config file can use `sg.SyncFile(path, contents, reloadCommand)`: it writes only when the content changed (temp file + rename), runs the reload command, and retries a failed reload on the next sync. `sg.Comment(entry)` gives the `# reason, expires ...` line.
+
+### IP reputation
+
+Install `laravel-go-ip-reputation` (and its API keys), then turn on `SCANNER_GUARD_REPUTATION_CHECK` and/or `SCANNER_GUARD_REPUTATION_REPORT`. After each new ban, in the background, the verdict lands in the ban's `reputation` (`malicious`, `suspicious`, `clean`) and `reputation_details` columns, and the ban is reported to AbuseIPDB with the categories of its reason (`ReputationConfig.Categories`). The comment, public, is the reason and the path or the match: never personal data. A full quota skips the check (the PHP package retries it later).
+
+## Errors
+
+Methods return an `error`: a cache or database failure, or an invalid IP given to `Ban`. In the middleware such an error fails the request, as in the PHP package. The visitor-fingerprint package must be installed (`HashIP` uses it).
+
+## Testing
+
+```bash
+go test ./...
+```
+
+## License
+
+The MIT License (MIT). See [LICENSE](LICENSE.md).
