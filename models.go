@@ -67,6 +67,7 @@ func (BlocklistEntry) TableName() string { return "scanner_guard_blocklist" }
 var Migrations = []db.Migration{
 	{Name: "2026_12_05_100000_create_scanner_guard_tables", Run: createTables},
 	{Name: "2026_12_12_200000_create_scanner_guard_fleet_tables", Run: createFleetTables},
+	{Name: "2026_12_13_100000_create_scanner_guard_inventory_tables", Run: createInventoryTables},
 }
 
 func createTables(ctx context.Context) error {
@@ -209,4 +210,116 @@ func createFleetTables(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func createInventoryTables(ctx context.Context) error {
+	agent := func(t *schema.Blueprint) {
+		t.ForeignID("agent_id").References("scanner_guard_agents").CascadeOnDelete()
+	}
+	tables := []struct {
+		name string
+		cols func(t *schema.Blueprint)
+	}{
+		{"scanner_guard_agent_snapshots", func(t *schema.Blueprint) {
+			t.String("schema").Length(50)
+			t.DateTime("collected_at")
+			t.JSON("payload")
+			t.Timestamps()
+			t.Unique("agent_id", "collected_at")
+			t.Index("created_at")
+		}},
+		{"scanner_guard_agent_ips", func(t *schema.Blueprint) {
+			t.String("ip").Length(45).Index()
+			t.Unique("agent_id", "ip")
+		}},
+		{"scanner_guard_agent_services", func(t *schema.Blueprint) {
+			t.String("name").Length(100)
+			t.String("protocol").Length(10).Default("tcp")
+			t.Integer("port").Nullable()
+			t.String("bind").Length(45).Nullable()
+			t.String("version").Length(100).Nullable()
+			t.String("manager").Length(50).Nullable()
+			t.String("firewall").Nullable()
+		}},
+		{"scanner_guard_agent_systems", func(t *schema.Blueprint) {
+			t.String("domain").Nullable()
+			t.String("root").Length(500).Nullable()
+			t.String("stack").Length(100).Nullable()
+			t.JSON("aliases").Nullable()
+		}},
+		{"scanner_guard_agent_containers", func(t *schema.Blueprint) {
+			t.String("name")
+			t.String("image").Nullable()
+			t.String("version").Length(100).Nullable()
+			t.String("state").Length(30).Nullable()
+			t.String("status").Length(100).Nullable()
+			t.String("ports").Length(500).Nullable()
+			t.String("project").Length(100).Nullable()
+		}},
+		{"scanner_guard_agent_dependencies", func(t *schema.Blueprint) {
+			t.String("from")
+			t.String("to_ip").Length(45).Index()
+			t.Integer("to_port")
+			t.String("kind").Length(50).Nullable()
+			t.String("detected_by").Length(20).Nullable()
+			t.ForeignID("target_agent_id").Nullable().References("scanner_guard_agents").NullOnDelete()
+		}},
+		{"scanner_guard_agent_findings", func(t *schema.Blueprint) {
+			t.String("key").Length(150) // ponytail: MySQL default collation folds case; use utf8mb4_bin there if ids differ only by case
+			t.String("severity").Length(10).Index()
+			t.String("title")
+			t.Text("evidence").Nullable()
+			t.DateTime("first_seen_at")
+			t.Unique("agent_id", "key")
+		}},
+		{"scanner_guard_agent_finding_history", func(t *schema.Blueprint) {
+			t.String("key")
+			t.String("severity").Length(10)
+			t.String("title")
+			t.Timestamp("opened_at")
+			t.Timestamp("closed_at").Nullable().Index()
+			t.Index("agent_id", "closed_at")
+		}},
+		{"scanner_guard_agent_inventory_changes", func(t *schema.Blueprint) {
+			t.String("kind").Length(10)
+			t.String("name")
+			t.String("old_value").Nullable()
+			t.String("new_value").Nullable()
+			t.DateTime("changed_at")
+			t.Index("agent_id", "changed_at")
+			t.Index("kind", "name")
+		}},
+	}
+	if err := schema.Alter(ctx, "scanner_guard_agents", func(t *schema.Blueprint) {
+		t.String("hostname").Nullable()
+		t.String("role").Length(30).Nullable()
+		t.Integer("cpu_cores").Nullable()
+		t.Decimal("mem_gb", 10, 2).Nullable()
+		t.JSON("metrics").Nullable()
+		t.Integer("snapshot_interval").Nullable()
+		t.DateTime("snapshot_at").Nullable()
+		t.DateTime("inventory_at").Nullable()
+		t.JSON("public_ips").Nullable()
+	}); err != nil {
+		return err
+	}
+	for _, table := range tables {
+		if err := schema.Create(ctx, table.name, func(t *schema.Blueprint) {
+			t.ID()
+			agent(t)
+			table.cols(t)
+		}); err != nil {
+			return err
+		}
+	}
+	return schema.Create(ctx, "scanner_guard_finding_mutes", func(t *schema.Blueprint) {
+		t.ID()
+		t.String("source").Default("*")
+		t.String("pattern")
+		t.Text("reason").Nullable()
+		t.String("muted_by").Nullable()
+		t.Timestamp("expires_at").Nullable()
+		t.Timestamps()
+		t.Index("source", "expires_at")
+	})
 }

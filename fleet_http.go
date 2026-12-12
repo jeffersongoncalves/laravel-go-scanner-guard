@@ -27,6 +27,7 @@ func (g *ScannerGuard) serverRoutes(route *routing.Router) {
 	route.Post(path+"/heartbeat", g.heartbeat).Name("scanner-guard.agents.heartbeat")
 	route.Post(path+"/events", g.agentEvent).Name("scanner-guard.agents.events")
 	route.Post(path+"/diagnostics", g.agentDiagnosis).Name("scanner-guard.agents.diagnostics")
+	route.Post(path+"/snapshots", g.snapshotHandler).Name("scanner-guard.agents.snapshots")
 }
 
 func freshTimestamp(timestamp string, tolerance time.Duration) bool {

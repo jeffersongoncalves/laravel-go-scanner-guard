@@ -19,13 +19,13 @@ Bans are rows in `scanner_guard_bans` (the IP only as a salted hash, unless you 
 - daily stats that outlive the ban rows, and pruning;
 - optional IP reputation of each new ban and AbuseIPDB reports, via [laravel-go-ip-reputation](https://github.com/jeffersongoncalves/laravel-go-ip-reputation);
 - runtime block/ignore entries in the database, next to the config lists;
-- the central-app endpoints for scanner-guard-agent and satellite apps: forwarded bans, the signed denylist pull (with agent rules, nginx rules, diagnoses, fleet offenses and update requests), heartbeats, events and diagnosis reports; fleet-wide thresholds.
+- the central-app endpoints for scanner-guard-agent and satellite apps: forwarded bans, the signed denylist pull (with agent rules, nginx rules, diagnoses, fleet offenses and update requests), heartbeats, events and diagnosis reports; fleet-wide thresholds;
+- the fleet inventory: server snapshots normalized into services, sites, containers, dependencies and findings, with change and finding history, mutes, alert webhooks and the topology map.
 
 Go port of [jeffersongoncalves/laravel-scanner-guard](https://github.com/jeffersongoncalves/laravel-scanner-guard), Not ported yet:
 
 - the `http` and `cache` drivers: this app as a satellite, forwarding bans to a central app and pulling its denylist (the central side is here);
 - the reputation early ban;
-- inventory, snapshots, topology and findings (the snapshot endpoint answers 404, so agents stop sending);
 - the import, ban-report, whois and backfill-hosts commands.
 
 > Laravel for Go is in beta (0.x). This module follows it and may break with it until 1.0.
@@ -82,6 +82,8 @@ Behind a proxy or a CDN, set the app's trusted proxies, or every visitor has the
 | `SCANNER_GUARD_HTTP_SERVER_PATH` | `scanner-guard/bans` | Where they live |
 | `SCANNER_GUARD_HTTP_SECRET` | | Shared HMAC secret (`Config.Secrets`: one per source) |
 | `SCANNER_GUARD_HTTP_TOLERANCE` | `300` | Seconds a request timestamp may drift |
+| `SCANNER_GUARD_SNAPSHOT_RETENTION_DAYS` | `7` | Days raw snapshots are kept (each server's newest always) |
+| `SCANNER_GUARD_FINDINGS_WEBHOOK` | | Discord/Slack incoming webhook for new critical/high findings |
 
 Lists live in `Config`; set them in code, after the env is read:
 
@@ -163,6 +165,7 @@ With `SCANNER_GUARD_HTTP_SERVER_ENABLED`, agents and satellite apps call `/scann
 | `POST /heartbeat` | Agent status, matches per rule (hourly metrics) and hits per rule and IP (fleet thresholds) |
 | `POST /events` | A report rule's event; `AgentEventRecorded` is dispatched, `FirstSeen` marks a new one |
 | `POST /diagnostics` | The report of a diagnosis asked with `RequestDiagnosis` |
+| `POST /snapshots` | A full server snapshot (agent 2.13.0+), 202; normalized by the `NormalizeSnapshot` job |
 
 Every POST is signed with `X-Timestamp` and `X-Signature` = hex HMAC-SHA256 of timestamp + body (`sg.Sign`) with the source's secret: a stale timestamp or a wrong signature is 403, a signature seen before is 409.
 
@@ -175,6 +178,18 @@ g.BansByHost(ctx, 30, 20)
 ```
 
 `AgentRule` rows override an agent rule's threshold, window and ban steps (`"10m"`, `"1d, 7d"`); `AgentNginxRule` rows turn the agent's optional nginx rules (`NginxRuleNames`) on, except for some sources. Both reach the agents with their next pull.
+
+### Inventory
+
+Each snapshot replaces its server's whole state (`AgentIP`, `AgentService`, `AgentSystem`, `AgentContainer`, `AgentDependency`, `AgentFinding`); an older one than the server's newest is refused (422). Between two snapshots, each service version, site stack, alias and container image that showed up, changed or went away is an `AgentInventoryChange` row; each finding gets an `AgentFindingHistory` row, and a new one (after the first snapshot) dispatches `AgentFindingOpened` and posts to the webhook. Dependencies point at the server owning their IP (loopback is the server itself; `Config.PublicIPs` and the agent's `public_ips` count).
+
+Findings you live with: `Config.IgnoreFindings` (`{"*": {"eol-os:*"}}`) or `FindingMute` rows (source or `*`, pattern, reason, expiry).
+
+The map is `g.Topology(ctx, group, tag)`, or as JSON with `sg.TopologyHandler`. It holds the layout of your infrastructure, so the package doesn't register it: mount it behind your auth.
+
+```go
+route.Get("/scanner-guard/topology", sg.TopologyHandler).Middleware(auth)
+```
 
 ### IP reputation
 

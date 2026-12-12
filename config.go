@@ -90,6 +90,21 @@ type Config struct {
 	FleetBan   []time.Duration
 	// PublicIPs pins an agent's public IP by source (servers behind one shared NAT).
 	PublicIPs map[string]string
+
+	// Inventory (scanner-guard-agent 2.13.0+ snapshots). Raw snapshots are kept
+	// SnapshotRetentionDays (SCANNER_GUARD_SNAPSHOT_RETENTION_DAYS, default 7); a server whose
+	// last snapshot is older than StaleAfterIntervals times its interval (DefaultSnapshotInterval
+	// when it sends none) is stale.
+	SnapshotRetentionDays   int
+	DefaultSnapshotInterval time.Duration
+	StaleAfterIntervals     int
+	// IgnoreFindings are finding ids (* wildcards) never stored, by source ("*" = every server);
+	// FindingMute rows add to them.
+	IgnoreFindings map[string][]string
+	// FindingsWebhook (SCANNER_GUARD_FINDINGS_WEBHOOK) gets each new finding of these severities
+	// as {"content", "text"}, what Discord and Slack incoming webhooks read.
+	FindingsWebhook        string
+	FindingAlertSeverities []string
 }
 
 // DefaultConfig is the config without env vars.
@@ -121,13 +136,17 @@ func DefaultConfig() Config {
 			"bad_request":     {14, 21},
 			"ssh_bruteforce":  {18, 22},
 		}},
-		NegativeCacheTTL: time.Minute,
-		ResponseStatus:   404,
-		SyncOnBan:        true,
-		RetentionDays:    90,
-		AutoPrune:        true,
-		ServerPath:       "scanner-guard/bans",
-		Tolerance:        5 * time.Minute,
-		FleetBan:         []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour},
+		NegativeCacheTTL:        time.Minute,
+		ResponseStatus:          404,
+		SyncOnBan:               true,
+		RetentionDays:           90,
+		AutoPrune:               true,
+		ServerPath:              "scanner-guard/bans",
+		Tolerance:               5 * time.Minute,
+		FleetBan:                []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour},
+		SnapshotRetentionDays:   7,
+		DefaultSnapshotInterval: 5 * time.Minute,
+		StaleAfterIntervals:     3,
+		FindingAlertSeverities:  []string{"critical", "high"},
 	}
 }

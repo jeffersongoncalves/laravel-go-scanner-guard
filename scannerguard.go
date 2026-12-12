@@ -119,6 +119,8 @@ func (g *ScannerGuard) Register(app *laravel.Registrar) error {
 	cfg.ServerPath = env.String("SCANNER_GUARD_HTTP_SERVER_PATH", cfg.ServerPath)
 	cfg.Secret = env.String("SCANNER_GUARD_HTTP_SECRET", "")
 	cfg.Tolerance = seconds("SCANNER_GUARD_HTTP_TOLERANCE", cfg.Tolerance)
+	cfg.SnapshotRetentionDays = env.Int("SCANNER_GUARD_SNAPSHOT_RETENTION_DAYS", cfg.SnapshotRetentionDays)
+	cfg.FindingsWebhook = env.String("SCANNER_GUARD_FINDINGS_WEBHOOK", "")
 	for _, configure := range g.configure {
 		configure(&cfg)
 	}
@@ -129,6 +131,7 @@ func (g *ScannerGuard) Register(app *laravel.Registrar) error {
 
 	app.Services(g)
 	app.Migrations(Migrations...)
+	app.Jobs(NormalizeSnapshot{})
 	app.Commands(&AggregateAndPruneCommand{}, &SyncDenylistCommand{}, &BanCommand{}, &UnbanCommand{})
 	app.Schedule(func(_ context.Context, s *schedule.Schedule) {
 		s.Call("scanner-guard:sync-denylist", func(ctx context.Context) error {
@@ -633,6 +636,9 @@ func (g *ScannerGuard) AggregateAndPrune(ctx context.Context, rebuild bool) (int
 				return 0, err
 			}
 		}
+	}
+	if _, err := g.PruneSnapshots(ctx); err != nil {
+		return 0, err
 	}
 	return g.prune(ctx, today)
 }

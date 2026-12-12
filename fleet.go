@@ -30,23 +30,32 @@ type FleetRule struct {
 
 // Agent is one server running scanner-guard-agent, keyed by its source name.
 type Agent struct {
-	ID          int64              `json:"id"`
-	Source      string             `json:"source"`
-	Group       *string            `json:"group"` // set in the panel
-	Tags        *db.JSON[[]string] `json:"tags"`
-	Version     *string            `json:"version"`
-	UpdateTo    *string            `json:"update_to"`    // the release it is asked to run
-	UpdateError *string            `json:"update_error"` // why its last update failed
-	OS          *string            `json:"os" db:"os"`
-	Addresses   *db.JSON[[]string] `json:"addresses"`
-	PublicIP    *string            `json:"public_ip" db:"public_ip"`
-	EgressIP    *string            `json:"egress_ip" db:"egress_ip"`
-	Rules       *db.JSON[[]string] `json:"rules"`
-	ActiveBans  int64              `json:"active_bans"`
-	StartedAt   *time.Time         `json:"started_at"`
-	LastSeenAt  time.Time          `json:"last_seen_at"`
-	CreatedAt   time.Time          `json:"created_at"`
-	UpdatedAt   time.Time          `json:"updated_at"`
+	ID               int64                        `json:"id"`
+	Source           string                       `json:"source"`
+	Group            *string                      `json:"group"` // set in the panel
+	Tags             *db.JSON[[]string]           `json:"tags"`
+	Version          *string                      `json:"version"`
+	UpdateTo         *string                      `json:"update_to"`    // the release it is asked to run
+	UpdateError      *string                      `json:"update_error"` // why its last update failed
+	OS               *string                      `json:"os" db:"os"`
+	Addresses        *db.JSON[[]string]           `json:"addresses"`
+	PublicIP         *string                      `json:"public_ip" db:"public_ip"`
+	EgressIP         *string                      `json:"egress_ip" db:"egress_ip"`
+	Rules            *db.JSON[[]string]           `json:"rules"`
+	ActiveBans       int64                        `json:"active_bans"`
+	Hostname         *string                      `json:"hostname"`
+	Role             *string                      `json:"role"`
+	CPUCores         *int                         `json:"cpu_cores" db:"cpu_cores"`
+	MemGB            *float64                     `json:"mem_gb" db:"mem_gb"`
+	Metrics          *db.JSON[map[string]float64] `json:"metrics"`
+	PublicIPs        *db.JSON[[]string]           `json:"public_ips" db:"public_ips"` // set in the panel, over Config.PublicIPs
+	SnapshotInterval *int                         `json:"snapshot_interval"`
+	SnapshotAt       *time.Time                   `json:"snapshot_at"`
+	InventoryAt      *time.Time                   `json:"inventory_at"`
+	StartedAt        *time.Time                   `json:"started_at"`
+	LastSeenAt       time.Time                    `json:"last_seen_at"`
+	CreatedAt        time.Time                    `json:"created_at"`
+	UpdatedAt        time.Time                    `json:"updated_at"`
 }
 
 func (Agent) TableName() string { return "scanner_guard_agents" }
