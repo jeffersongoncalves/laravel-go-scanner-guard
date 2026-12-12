@@ -73,6 +73,23 @@ type Config struct {
 	AutoPrune             bool // SCANNER_GUARD_AUTO_PRUNE: aggregate-and-prune daily. Default true
 	// Denylist sinks (separate modules: nginx, apache, caddy...).
 	Sinks []DenylistSink
+
+	// Server (SCANNER_GUARD_HTTP_SERVER_ENABLED) adds the routes agents and satellite apps call,
+	// under ServerPath (SCANNER_GUARD_HTTP_SERVER_PATH, default scanner-guard/bans): forwarded
+	// bans, the denylist pull, heartbeats, events and diagnoses.
+	Server     bool
+	ServerPath string
+	// Secret (SCANNER_GUARD_HTTP_SECRET) signs every request; a source in Secrets must use its
+	// own. Tolerance (SCANNER_GUARD_HTTP_TOLERANCE, seconds, default 300) bounds the timestamp.
+	Secret    string
+	Secrets   map[string]string
+	Tolerance time.Duration
+	// FleetRules ban an IP once the agents together reach a rule's threshold (agent 2.20.0+
+	// heartbeat hits); FleetBan is the ban length per offense (default 1d, 7d, 30d).
+	FleetRules map[string]FleetRule
+	FleetBan   []time.Duration
+	// PublicIPs pins an agent's public IP by source (servers behind one shared NAT).
+	PublicIPs map[string]string
 }
 
 // DefaultConfig is the config without env vars.
@@ -109,5 +126,8 @@ func DefaultConfig() Config {
 		SyncOnBan:        true,
 		RetentionDays:    90,
 		AutoPrune:        true,
+		ServerPath:       "scanner-guard/bans",
+		Tolerance:        5 * time.Minute,
+		FleetBan:         []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour},
 	}
 }

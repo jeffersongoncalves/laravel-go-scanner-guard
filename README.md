@@ -18,14 +18,14 @@ Bans are rows in `scanner_guard_bans` (the IP only as a salted hash, unless you 
 - denylist sinks: push the blocked IPs to the web server, CDN or WAF so they stop before the app (sink modules below);
 - daily stats that outlive the ban rows, and pruning;
 - optional IP reputation of each new ban and AbuseIPDB reports, via [laravel-go-ip-reputation](https://github.com/jeffersongoncalves/laravel-go-ip-reputation);
-- runtime block/ignore entries in the database, next to the config lists.
+- runtime block/ignore entries in the database, next to the config lists;
+- the central-app endpoints for scanner-guard-agent and satellite apps: forwarded bans, the signed denylist pull (with agent rules, nginx rules, diagnoses, fleet offenses and update requests), heartbeats, events and diagnosis reports; fleet-wide thresholds.
 
-Go port of [jeffersongoncalves/laravel-scanner-guard](https://github.com/jeffersongoncalves/laravel-scanner-guard), core only. Not ported yet (planned for 0.2+):
+Go port of [jeffersongoncalves/laravel-scanner-guard](https://github.com/jeffersongoncalves/laravel-scanner-guard), Not ported yet:
 
-- the `http` and `cache` drivers: satellites forwarding bans to a central app, and pulling its denylist;
-- the central-app endpoints for scanner-guard-agent: forwarded bans, denylist, heartbeat, events, agent rules, nginx rules, metrics;
-- fleet-wide thresholds and the reputation early ban;
-- inventory, snapshots, topology and findings;
+- the `http` and `cache` drivers: this app as a satellite, forwarding bans to a central app and pulling its denylist (the central side is here);
+- the reputation early ban;
+- inventory, snapshots, topology and findings (the snapshot endpoint answers 404, so agents stop sending);
 - the import, ban-report, whois and backfill-hosts commands.
 
 > Laravel for Go is in beta (0.x). This module follows it and may break with it until 1.0.
@@ -78,6 +78,10 @@ Behind a proxy or a CDN, set the app's trusted proxies, or every visitor has the
 | `SCANNER_GUARD_REPUTATION_CHECK` | `false` | Keep each new ban's reputation verdict |
 | `SCANNER_GUARD_REPUTATION_REPORT` | `false` | Report bans to AbuseIPDB |
 | `SCANNER_GUARD_REPUTATION_DRIVER` | ip-reputation's | Provider for the check |
+| `SCANNER_GUARD_HTTP_SERVER_ENABLED` | `false` | Add the agent and satellite endpoints |
+| `SCANNER_GUARD_HTTP_SERVER_PATH` | `scanner-guard/bans` | Where they live |
+| `SCANNER_GUARD_HTTP_SECRET` | | Shared HMAC secret (`Config.Secrets`: one per source) |
+| `SCANNER_GUARD_HTTP_TOLERANCE` | `300` | Seconds a request timestamp may drift |
 
 Lists live in `Config`; set them in code, after the env is read:
 
@@ -147,6 +151,30 @@ func (MySink) Sync(ctx context.Context, entries []sg.DenylistEntry) error {
 Syncs share a cache lock, so they never overlap; a failing sink is logged and the command exits with an error, the other sinks still run.
 
 A sink that writes a config file can use `sg.SyncFile(path, contents, reloadCommand)`: it writes only when the content changed (temp file + rename), runs the reload command, and retries a failed reload on the next sync. `sg.Comment(entry)` gives the `# reason, expires ...` line.
+
+### Fleet (central app)
+
+With `SCANNER_GUARD_HTTP_SERVER_ENABLED`, agents and satellite apps call `/scanner-guard/bans`:
+
+| Route | |
+|---|---|
+| `POST /` | A forwarded ban, stored like a local one with the sender's expiry, source, host and evidence |
+| `GET /` | The denylist (`X-Source`, signed over timestamp + source); the response is signed too |
+| `POST /heartbeat` | Agent status, matches per rule (hourly metrics) and hits per rule and IP (fleet thresholds) |
+| `POST /events` | A report rule's event; `AgentEventRecorded` is dispatched, `FirstSeen` marks a new one |
+| `POST /diagnostics` | The report of a diagnosis asked with `RequestDiagnosis` |
+
+Every POST is signed with `X-Timestamp` and `X-Signature` = hex HMAC-SHA256 of timestamp + body (`sg.Sign`) with the source's secret: a stale timestamp or a wrong signature is 403, a signature seen before is 409.
+
+```go
+g := sg.From(ctx)
+cfg.FleetRules = map[string]sg.FleetRule{"bad_request": {Threshold: 5, Window: time.Hour}} // in New
+g.RequestAgentUpdate(ctx, []string{"web-1"}, "2.20.0")
+g.RequestDiagnosis(ctx, "203.0.113.9", []string{"web-1", "web-2"}, 30, "admin")
+g.BansByHost(ctx, 30, 20)
+```
+
+`AgentRule` rows override an agent rule's threshold, window and ban steps (`"10m"`, `"1d, 7d"`); `AgentNginxRule` rows turn the agent's optional nginx rules (`NginxRuleNames`) on, except for some sources. Both reach the agents with their next pull.
 
 ### IP reputation
 

@@ -5,7 +5,8 @@
 // blocked ASN or floods the app with 404s. Bans are rows in scanner_guard_bans, cached for the
 // fast path. [DenylistSink]s (separate modules: nginx, apache, caddy...) get the full denylist from
 // scanner-guard:sync-denylist, so banned IPs stop before the app. scanner-guard:aggregate-and-prune
-// folds bans into daily stats and prunes old rows.
+// folds bans into daily stats and prunes old rows. With Config.Server it is also the central app of
+// a fleet of scanner-guard-agents and satellite apps (see fleet.go).
 package scannerguard
 
 import (
@@ -23,10 +24,12 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/cache"
+	"go.laravel.com/config"
 	"go.laravel.com/crypt"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
+	"go.laravel.com/routing"
 	"go.laravel.com/schedule"
 
 	ipr "github.com/jeffersongoncalves/laravel-go-ip-reputation"
@@ -112,6 +115,10 @@ func (g *ScannerGuard) Register(app *laravel.Registrar) error {
 	}
 	cfg.PurgeExpiredAfterDays = env.Int("SCANNER_GUARD_PURGE_EXPIRED_AFTER_DAYS", purge)
 	cfg.AutoPrune = env.Bool("SCANNER_GUARD_AUTO_PRUNE", cfg.AutoPrune)
+	cfg.Server = env.Bool("SCANNER_GUARD_HTTP_SERVER_ENABLED", false)
+	cfg.ServerPath = env.String("SCANNER_GUARD_HTTP_SERVER_PATH", cfg.ServerPath)
+	cfg.Secret = env.String("SCANNER_GUARD_HTTP_SECRET", "")
+	cfg.Tolerance = seconds("SCANNER_GUARD_HTTP_TOLERANCE", cfg.Tolerance)
 	for _, configure := range g.configure {
 		configure(&cfg)
 	}
@@ -135,6 +142,9 @@ func (g *ScannerGuard) Register(app *laravel.Registrar) error {
 			}).Daily()
 		}
 	})
+	if cfg.Server {
+		app.Bare(func(route *routing.Router, _ *config.Config) { g.serverRoutes(route) })
+	}
 	if cfg.Middleware {
 		// Global, not Web: probes and 404s hit no route, and the web group only runs on routes.
 		app.Middleware(func(m *laravel.Middleware) { m.Global.Append(BlockScannerRequests{}) })
@@ -378,47 +388,72 @@ func (g *ScannerGuard) Ban(ctx context.Context, request BanRequest) (*Ban, error
 		length = g.durationFor(offense)
 	}
 	now := time.Now().UTC()
+	return g.store(ctx, banRow{ip: ip, hash: hash, reason: request.Reason, matched: request.MatchedValue,
+		hits: request.HitCount, bannedAt: now, expiresAt: now.Add(length), offense: offense,
+		path: request.Path, host: request.Host})
+}
+
+// banRow is what store writes.
+type banRow struct {
+	ip, hash, reason, matched string
+	hits                      int64
+	bannedAt, expiresAt       time.Time
+	offense                   *int32
+	source, path, host        string
+	evidence                  []string
+}
+
+// store writes a ban row, caches it, then checks its reputation and syncs the sinks.
+func (g *ScannerGuard) store(ctx context.Context, row banRow) (*Ban, error) {
 	ban := Ban{
-		IPHash:       hash,
-		Reason:       clip(request.Reason, 30),
-		MatchedValue: clip(request.MatchedValue, 255),
-		HitCount:     max(request.HitCount, 1),
-		BannedAt:     now,
-		ExpiresAt:    now.Add(length),
-		Offense:      offense,
+		IPHash:       row.hash,
+		Reason:       clip(row.reason, 30),
+		MatchedValue: clip(row.matched, 255),
+		HitCount:     max(row.hits, 1),
+		BannedAt:     row.bannedAt.UTC(),
+		ExpiresAt:    row.expiresAt.UTC(),
+		Offense:      row.offense,
+	}
+	if row.source != "" {
+		source := clip(row.source, 100)
+		ban.Source = &source
 	}
 	if g.config.StoreDetails {
-		ipValue := crypt.NewEncrypted(ip)
+		ipValue := crypt.NewEncrypted(row.ip)
 		ban.IP = &ipValue
-		if request.Path != "" {
-			path := crypt.NewEncrypted(cleanPath(request.Path))
+		if row.path != "" {
+			path := crypt.NewEncrypted(cleanPath(row.path))
 			ban.Path = &path
 		}
+		if len(row.evidence) > 0 {
+			evidence := crypt.NewEncrypted(row.evidence)
+			ban.Evidence = &evidence
+		}
 	}
-	if request.Host != "" {
-		host := clip(strings.ToLower(request.Host), 255)
+	if host := cmp.Or(CleanHost(row.host), hostFromEvidence(row.evidence)); host != "" {
 		ban.Host = &host
 	}
 	if err := model.Create(ctx, &ban); err != nil {
 		return nil, err
 	}
 
-	ttl := max(length, time.Second)
-	if err := c.Put(ctx, prefix+":ban:"+hash, true, ttl); err != nil {
+	c := g.Cache(ctx)
+	ttl := max(time.Until(ban.ExpiresAt), time.Second)
+	if err := c.Put(ctx, prefix+":ban:"+row.hash, true, ttl); err != nil {
 		return nil, err
 	}
-	if err := c.Put(ctx, prefix+":raw-ip:"+hash, ip, ttl); err != nil {
+	if err := c.Put(ctx, prefix+":raw-ip:"+row.hash, row.ip, ttl); err != nil {
 		return nil, err
 	}
 	for _, key := range []string{"not-banned", "hits", "not-found"} {
-		if err := c.Forget(ctx, prefix+":"+key+":"+hash); err != nil {
+		if err := c.Forget(ctx, prefix+":"+key+":"+row.hash); err != nil {
 			return nil, err
 		}
 	}
 	slog.WarnContext(ctx, "scanner-guard: banned an IP", "reason", ban.Reason, "matched", ban.MatchedValue, "hits", ban.HitCount)
 
 	if r := g.config.Reputation; r.Check || r.Report {
-		id, path := ban.ID, request.Path
+		id, ip, path := ban.ID, row.ip, row.path
 		laravel.Background(ctx, func(ctx context.Context) error {
 			g.reputation(ctx, id, ip, path)
 			return nil
